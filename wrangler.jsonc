@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "thuhili-silks",
+  "main": "worker.ts",
+  "compatibility_date": "2026-04-30",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "thuhili-media" }],
+  "queues": {
+    "producers": [{ "binding": "NOTIFICATIONS", "queue": "thuhili-order-notifications" }],
+    "consumers": [{ "queue": "thuhili-order-notifications", "max_batch_size": 10, "max_retries": 6, "dead_letter_queue": "thuhili-notification-dlq" }]
+  },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "observability": { "enabled": true },
+  "env": {
+    "preview": {
+      "name": "thuhili-silks-preview",
+      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "thuhili-preview-media" }],
+      "queues": {
+        "producers": [{ "binding": "NOTIFICATIONS", "queue": "thuhili-preview-notifications" }],
+        "consumers": [{ "queue": "thuhili-preview-notifications", "max_batch_size": 10, "max_retries": 4, "dead_letter_queue": "thuhili-preview-notification-dlq" }]
+      },
+      "triggers": { "crons": ["*/5 * * * *"] }
+    }
+  }
+}
