@@ -2,7 +2,7 @@ import { revalidateTag } from "next/cache";
 import { z } from "zod";
 import { adminSections, authenticate, logout, requireAdmin, type AdminSection } from "@/lib/admin-auth";
 import { adminData, change, publicMediaUrl } from "@/lib/admin-store";
-import { db } from "@/lib/db";
+import { db, hasDatabase } from "@/lib/db";
 import { handle, HttpError, input, json, limit, sameOrigin } from "@/lib/http";
 import { bucket, detectMedia, folders } from "@/lib/r2";
 
@@ -24,7 +24,7 @@ export async function POST(request: Request, { params }: Props) {
     const operation = (await params).operation;
     sameOrigin(request);
     if (operation === "login") {
-      if (!process.env.DATABASE_URL) throw new HttpError(503, "Set up the database before signing in.");
+      if (!hasDatabase()) throw new HttpError(503, "Set up the database before signing in.");
       const value = await input(request, z.object({ email: z.email().max(180).transform(value => value.toLowerCase()), password: z.string().min(12).max(200), code: z.string().regex(/^\d{6}$/) }));
       await authenticate(request, value.email, value.password, value.code);
       return json({ signedIn: true });

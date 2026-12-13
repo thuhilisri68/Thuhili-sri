@@ -1,66 +1,90 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { readFile } from "node:fs/promises";
-import { PGlite } from "@electric-sql/pglite";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import type { D1Database } from "@cloudflare/workers-types";
+import { d1 } from "../src/lib/db";
+import { expireReservations, quoteBasket, recordD1Payment, reserveOrder } from "../src/lib/commerce-db";
+import { saveD1Product } from "../src/lib/admin-store";
 
-const db = new PGlite();
+const runtime = new Miniflare(convertV4MiniflareOptions({
+  modules: true,
+  script: "export default { fetch() { return new Response('D1 test'); } }",
+  d1Databases: ["DB"]
+}));
+let sql: ReturnType<typeof d1>;
 const item = "00000000-0000-4000-8000-000000000001";
 const key = (index: number) => `00000000-0000-4000-8000-00000000000${index}`;
-const input = (quantity = 1) => JSON.stringify([{ id: item, quantity }]);
-const shop = (quantity: number, order: number, code = "") => db.query<{ id: string; total: number }>(
-  "SELECT id,total::int FROM reserve_order($1::jsonb,'600001',$2,$3::jsonb,$4::uuid,$5,$6)",
-  [input(quantity), code, JSON.stringify({ name: "Test Fixture", city: "Chennai" }), key(order), "request-" + order, "tracking-" + order]
-);
+const basket = (quantity = 1, coupon = "", pin = "600001") => ({ items: [{ id: item, quantity }], coupon, pin });
+const shop = (quantity: number, order: number, code = "", digest = "request-" + order) =>
+  reserveOrder(sql, basket(quantity, code), { name: "Test Fixture", city: "Chennai" }, key(order), digest, "tracking-" + order);
+
 async function stock() {
-  return (await db.query<{ stock: number; reserved: number; sold: number }>("SELECT stock,reserved,sold FROM variants WHERE id=$1", [item])).rows[0];
+  const [row] = await sql`SELECT stock,reserved,sold FROM variants WHERE id=${item}`;
+  return row;
 }
 before(async () => {
-  for (const file of ["001_store.sql", "002_admin.sql", "003_delivery.sql"]) await db.exec(await readFile(new URL("../db/migrations/" + file, import.meta.url), "utf8"));
-  await db.exec(`
-    INSERT INTO shipping_zones(name,prefix,charge,free_threshold,tax_bps) VALUES('Fixture zone','600',5000,100000,500);
-    INSERT INTO coupons(code,kind,value,minimum,max_uses) VALUES('FIXTURE','percent',10,40000,1);
-    INSERT INTO products(slug,name,category,description,status) VALUES('fixture','Fixture','6-yard-sarees','Test fixture','published');
-    INSERT INTO variants(id,product_id,label,sku,price,stock)
-      SELECT '${item}',id,'6 yards','FIXTURE-01',50000,2 FROM products WHERE slug='fixture';
-  `);
+  const binding = await runtime.getD1Database("DB") as unknown as D1Database;
+  sql = d1(binding);
+  const migration = await readFile(new URL("../db/d1/0001_store.sql", import.meta.url), "utf8");
+  const statements = migration.trim().split(/(?<=;)\r?\n+(?=(?:CREATE|INSERT)\b)/);
+  await binding.batch(statements.map(statement => binding.prepare(statement)));
+  await sql.transaction(tx => [
+    tx`INSERT INTO shipping_zones(name,prefix,charge,free_threshold,tax_bps) VALUES('Fixture zone','600',5000,100000,500)`,
+    tx`INSERT INTO coupons(code,kind,value,minimum,max_uses) VALUES('FIXTURE','percent',10,40000,1)`,
+    tx`INSERT INTO products(slug,name,category,description,status) VALUES('fixture','Fixture','6-yard-sarees','Test fixture','published')`,
+    tx`INSERT INTO variants(id,product_id,label,sku,price,stock)
+      SELECT ${item},id,'6 yards','FIXTURE-01',50000,2 FROM products WHERE slug='fixture'`
+  ]);
 });
-after(() => db.close());
+
+after(() => runtime.dispose());
 
 test("quotes reflect real price, the shipping zone, coupon and tax", async () => {
-  const [row] = (await db.query<{ result: Record<string, number> }>("SELECT calculate_quote($1::jsonb,'600001','FIXTURE')-'lines' AS result", [input()])).rows;
-  assert.deepEqual(row.result, { subtotal: 50000, discount: 5000, shipping: 5000, tax: 2500, total: 52500 });
-  await assert.rejects(db.query("SELECT calculate_quote($1::jsonb,'100001','')", [input()]), /unavailable/);
+  assert.deepEqual(await quoteBasket(sql, basket(1, "FIXTURE")), { subtotal: 50000, discount: 5000, shipping: 5000, tax: 2500, total: 52500 });
+  await assert.rejects(quoteBasket(sql, basket(1, "", "100001")), /unavailable/);
+  const [product] = await sql`SELECT * FROM storefront_products WHERE slug='fixture'`;
+  assert.deepEqual(product.variants, [{ id: item, label: "6 yards", sku: "FIXTURE-01", price: 50000, available: 2 }]);
 });
+
 test("competing reservations cannot oversell and captured webhooks deduct once", async () => {
   const outcome = await Promise.allSettled([shop(2, 1), shop(2, 2)]);
   assert.equal(outcome.filter(result => result.status === "fulfilled").length, 1);
   assert.deepEqual(await stock(), { stock: 2, reserved: 2, sold: 0 });
-  const [order] = (await db.query<{ id: string; checkout_key: string; total: string }>("UPDATE orders SET gateway_order='order_fixture' RETURNING id,checkout_key,total")).rows;
-  assert.equal((await shop(2, Number(order.checkout_key.slice(-1)))).rows[0].id, order.id);
-  await assert.rejects(db.query("SELECT record_payment('order_fixture','pay_fixture',1,'captured','bad')"), /amount mismatch/);
-  await db.query("SELECT record_payment('order_fixture','pay_fixture',$1,'failed','failure')", [order.total]);
+  const [order] = await sql`UPDATE orders SET gateway_order='order_fixture' RETURNING id,checkout_key,total`;
+  const winner = Number(order.checkout_key.slice(-1));
+  assert.equal((await shop(2, winner)).id, order.id);
+  await assert.rejects(shop(2, winner, "", "different-request"), /checkout request has changed/);
+  const pay = (event: string, status = "captured", amount = order.total) => recordD1Payment(sql, "order_fixture", "pay_fixture", amount, status, event);
+  await assert.rejects(pay("bad", "captured", 1), /amount mismatch/);
+  assert.deepEqual(await sql`SELECT id FROM payment_events WHERE id='bad'`, []);
+  await pay("failure", "failed");
   assert.equal((await stock()).reserved, 2);
-  await db.query("SELECT record_payment('order_fixture','pay_fixture',$1,'captured','webhook-one')", [order.total]);
-  await db.query("SELECT record_payment('order_fixture','pay_fixture',$1,'captured','webhook-one')", [order.total]);
-  await db.query("SELECT record_payment('order_fixture','pay_fixture',$1,'captured','callback-one')", [order.total]);
+  await pay("webhook-one");
+  await pay("webhook-one");
+  await pay("callback-one");
   assert.deepEqual(await stock(), { stock: 0, reserved: 0, sold: 2 });
-  assert.equal((await db.query<{ count: number }>("SELECT count(*)::int AS count FROM notification_jobs")).rows[0].count, 1);
+  assert.deepEqual(await sql`SELECT count(*) AS count FROM notification_jobs`, [{ count: 1 }]);
 });
+
 test("expired stock returns to inventory and late captures go to review", async () => {
-  await db.query("UPDATE variants SET stock=2 WHERE id=$1", [item]);
-  const order = (await shop(1, 3, "FIXTURE")).rows[0];
+  await sql`UPDATE variants SET stock=2 WHERE id=${item}`;
+  const order = await shop(1, 3, "FIXTURE");
   await assert.rejects(shop(1, 4, "FIXTURE"), /usage limit/);
-  await db.query("UPDATE orders SET gateway_order='order_late',expires_at=now()-interval '1 minute' WHERE id=$1", [order.id]);
-  await db.query("SELECT expire_reservations()");
-  const state = await db.query<{ record_payment: string }>("SELECT record_payment('order_late','pay_late',$1,'captured','late-capture')", [order.total]);
-  assert.equal(state.rows[0].record_payment, "review");
+  await sql`UPDATE orders SET gateway_order='order_late',expires_at='2000-01-01T00:00:00.000Z' WHERE id=${order.id}`;
+  await expireReservations(sql);
+  assert.equal(await recordD1Payment(sql, "order_late", "pay_late", order.total, "captured", "late-capture"), "review");
   assert.deepEqual(await stock(), { stock: 2, reserved: 0, sold: 2 });
 });
+
 test("product save adds initial stock to the ledger and preserves inventory on edit", async () => {
-  const actor = (await db.query<{ id: string }>("INSERT INTO admin_users(email,password_hash,role,mfa_secret) VALUES('test@example.test','fixture','super','fixture') RETURNING id")).rows[0].id;
-  const draft = { slug: "new-piece", name: "New piece", category: "6-yard-sarees", description: "Fixture", attributes: {}, images: [], status: "draft", featured: false, newest: false, bestSeller: false, variants: [{ label: "One", sku: "NEW-FIXTURE", stock: 9, price: 20000 }] };
-  await db.query("SELECT save_product($1::jsonb,$2::uuid)", [JSON.stringify(draft), actor]);
-  await db.query("SELECT save_product($1::jsonb,$2::uuid)", [JSON.stringify({ ...draft, name: "Updated piece", variants: [{ ...draft.variants[0], stock: 4 }] }), actor]);
-  const [row] = (await db.query<{ name: string; stock: number }>("SELECT p.name,v.stock FROM variants v JOIN products p ON p.id=v.product_id WHERE v.sku='NEW-FIXTURE'")).rows;
-  assert.deepEqual(row, { name: "Updated piece", stock: 9 });
+  const [actor] = await sql`INSERT INTO admin_users(email,password_hash,role,mfa_secret)
+    VALUES('test@example.test','fixture','super','fixture') RETURNING id`;
+  const draft = { slug: "new-piece", name: "New piece", category: "6-yard-sarees", description: "Fixture", attributes: {}, images: [],
+    status: "draft" as const, featured: false, newest: false, bestSeller: false, variants: [{ label: "One", sku: "NEW-FIXTURE", stock: 9, price: 20000 }] };
+  await saveD1Product(sql, draft, actor.id);
+  await saveD1Product(sql, { ...draft, name: "Updated piece", variants: [{ ...draft.variants[0], stock: 4 }] }, actor.id);
+  const rows = await sql`SELECT p.name,v.stock,m.quantity FROM variants v JOIN products p ON p.id=v.product_id
+    JOIN inventory_movements m ON m.variant_id=v.id AND m.kind='initial' WHERE v.sku='NEW-FIXTURE'`;
+  assert.deepEqual(rows, [{ name: "Updated piece", stock: 9, quantity: 9 }]);
 });

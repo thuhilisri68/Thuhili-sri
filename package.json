@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:browser": "playwright test",
-    "migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
+    "migrate": "wrangler d1 migrations apply DB --local",
+    "migrate:remote": "wrangler d1 migrations apply DB --remote",
     "admin:create": "node --env-file-if-exists=.env.local --import tsx scripts/create-admin.ts",
     "cf:build": "opennextjs-cloudflare build",
     "preview": "opennextjs-cloudflare preview",
@@ -19,7 +20,6 @@
   "dependencies": {
     "@fontsource-variable/cormorant-garamond": "^5.2.0",
     "@fontsource-variable/manrope": "^5.2.0",
-    "@neondatabase/serverless": "^1.0.2",
     "@opennextjs/cloudflare": "^1.19.0",
     "lucide-react": "^0.577.0",
     "motion": "^12.36.0",
@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
-    "@electric-sql/pglite": "^0.3.15",
+    "miniflare": "^5.20261207.1",
     "@playwright/test": "^1.58.0",
     "@tailwindcss/postcss": "^4.2.0",
     "@types/node": "^22.19.0",

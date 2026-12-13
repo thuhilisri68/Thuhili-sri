@@ -1,4 +1,5 @@
-import { db } from "@/lib/db";
+import { quoteBasket } from "@/lib/commerce-db";
+import { db, hasDatabase } from "@/lib/db";
 import { handle, HttpError, input, json, limit, readText, sameOrigin, turnstile } from "@/lib/http";
 import { checkPayment, createCheckout, paymentWebhook, trackOrder } from "@/lib/orders";
 import { checkout, enquiry, quote, trackingInput, verification } from "@/lib/validation";
@@ -11,14 +12,12 @@ export async function POST(request: Request, context: Context) {
     if (route === "payment/webhook") return json(await paymentWebhook(await readText(request), request.headers.get("x-razorpay-signature") ?? "", request.headers.get("x-razorpay-event-id")));
     if (!route || !["quote","checkout","payment/verify","track","contact"].includes(route)) throw new HttpError(404, "Service not found.");
     sameOrigin(request);
-    if (!process.env.DATABASE_URL) throw new HttpError(503, "This service is unavailable in the storefront preview.");
+    if (!hasDatabase()) throw new HttpError(503, "This service is unavailable in the storefront preview.");
     await limit(request, route, route === "quote" ? 100 : route === "checkout" ? 15 : 30, 600);
     switch (route) {
       case "quote": {
         const body = await input(request, quote);
-        const sql = db();
-        const [row] = await sql`SELECT calculate_quote(${JSON.stringify(body.items)}::jsonb,${body.pin},${body.coupon})-'lines' AS result`;
-        return json(row.result);
+        return json(await quoteBasket(db(), body));
       }
       case "checkout": return json(await createCheckout(await input(request, checkout)));
       case "payment/verify": return json(await checkPayment(await input(request, verification)));
@@ -27,7 +26,7 @@ export async function POST(request: Request, context: Context) {
         const { "cf-turnstile-response": captcha, ...contact } = await input(request, enquiry);
         await turnstile(request, captcha);
         const sql = db();
-        await sql`INSERT INTO enquiries(customer) VALUES(${JSON.stringify(contact)}::jsonb)`;
+        await sql`INSERT INTO enquiries(customer) VALUES(${JSON.stringify(contact)})`;
         return json({ received: true }, 201);
       }
       default: throw new HttpError(404, "Service not found.");

@@ -54,18 +54,18 @@ export function handle(error: unknown) {
   if (error instanceof z.ZodError) return json({ error: "Check the submitted fields.", fields: error.issues.map(issue => ({ path: issue.path, message: issue.message })) }, 400);
   if (error instanceof SyntaxError) return json({ error: "Invalid JSON." }, 400);
   if (error instanceof Error && error.message.startsWith("shop: ")) return json({ error: error.message.slice(6) }, 409);
-  const code = (error as { code?: string })?.code;
-  if (code === "23505" || code === "23503" || code === "23514") return json({ error: "The change conflicts with an existing record or constraint." }, 409);
-  console.error("Request failed", error instanceof Error ? error.name : typeof error, code ?? "");
+  const detail = error instanceof Error ? [error.message, (error.cause as Error | undefined)?.message].join(" ") : "";
+  if (/SQLITE_CONSTRAINT|constraint failed/i.test(detail)) return json({ error: "The change conflicts with an existing record or constraint." }, 409);
+  console.error("Request failed", error instanceof Error ? error.name : typeof error);
   return json({ error: "The service is temporarily unavailable." }, 503);
 }
 export async function limit(request: Request, action: string, max: number, seconds: number, extra = "") {
   const name = [action, request.headers.get("cf-connecting-ip") ?? "local", extra].join(":");
   const key = await sha(name);
   const sql = db();
-  const rows = await sql`INSERT INTO rate_limits(key,hits,expires_at) VALUES(${key},1,now()+${seconds}::int*interval '1 second')
-    ON CONFLICT(key) DO UPDATE SET hits=CASE WHEN rate_limits.expires_at<=now() THEN 1 ELSE rate_limits.hits+1 END,
-    expires_at=CASE WHEN rate_limits.expires_at<=now() THEN excluded.expires_at ELSE rate_limits.expires_at END RETURNING hits`;
+  const rows = await sql`INSERT INTO rate_limits(key,hits,expires_at) VALUES(${key},1,strftime('%Y-%m-%dT%H:%M:%fZ','now',${seconds + " seconds"}))
+    ON CONFLICT(key) DO UPDATE SET hits=CASE WHEN rate_limits.expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE rate_limits.hits+1 END,
+    expires_at=CASE WHEN rate_limits.expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN excluded.expires_at ELSE rate_limits.expires_at END RETURNING hits`;
   if (Number(rows[0].hits) > max) throw new HttpError(429, "Too many requests. Try again shortly.");
 }
 export async function turnstile(request: Request, response: string | undefined) {

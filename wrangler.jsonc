@@ -11,6 +11,14 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "thuhili-store",
+      "database_id": "ac8245cd-0807-4e7b-8759-495421c58385",
+      "migrations_dir": "db/d1"
+    }
+  ],
   "r2_buckets": [
     {
       "binding": "MEDIA",
@@ -44,6 +52,14 @@
   "env": {
     "preview": {
       "name": "thuhili-silks-preview",
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "thuhili-store-preview",
+          "database_id": "a62871b9-8dd3-4f17-bde1-9fd81a4f1ade",
+          "migrations_dir": "db/d1"
+        }
+      ],
       "r2_buckets": [
         {
           "binding": "MEDIA",

@@ -5,7 +5,7 @@ import { ContactForm } from "@/components/contact";
 import { Picture } from "@/components/media";
 import { Bag, Checkout, Track, Wishlist } from "@/components/shopping";
 import { legal, safeHref, whatsappLink } from "@/lib/catalog";
-import { demo } from "@/lib/db";
+import { demo, hasDatabase } from "@/lib/db";
 import { getStore } from "@/lib/store";
 
 const labels: Record<string, string> = { about: "About Us", "why-us": "Why Us", "store-location": "Store Location", contact: "Contact", cart: "Shopping Bag", checkout: "Checkout", wishlist: "Wishlist", "order-success": "Order Confirmation", "track-order": "Track Your Order", account: "Your Account", ...Object.fromEntries(legal) };
@@ -39,7 +39,7 @@ export default async function PlainPage({ params }: Props) {
     </div>{details.gallery[0] && <div style={{ aspectRatio: "4/3" }}><Picture media={details.gallery[0]} eager /></div>}</div>{map && <iframe className="store-map" loading="lazy" title="Thuhili store map" referrerPolicy="strict-origin-when-cross-origin" src={`https://maps.google.com/maps?q=${encodeURIComponent(map)}&output=embed`} />}{details.gallery.slice(1).length > 0 && <div className="occasion-grid section">{details.gallery.slice(1).map(image => <div key={image.url} style={{ aspectRatio: "4/3" }}><Picture media={image} /></div>)}</div>}</>}
     {page === "contact" && <div className="side-layout">{links}<ContactForm siteKey={process.env.TURNSTILE_SITE_KEY} /></div>}
     {page === "cart" && <div style={{ maxWidth: 640 }}><Bag /></div>}
-    {page === "checkout" && <Checkout preview={demo() || !process.env.RAZORPAY_KEY_ID || !process.env.DATABASE_URL} />}
+    {page === "checkout" && <Checkout preview={demo() || !process.env.RAZORPAY_KEY_ID || !hasDatabase()} />}
     {page === "wishlist" && <Wishlist products={products} />}
     {(page === "track-order" || page === "order-success") && <div style={{ maxWidth: 700 }}><Track success={page === "order-success"} /></div>}
     {page === "account" && <div className="bag-content"><Link className="text-link" href="/track-order">Track an order <ArrowUpRight size={15} /></Link><Link className="text-link" href="/wishlist">Open your wishlist <ArrowUpRight size={15} /></Link></div>}

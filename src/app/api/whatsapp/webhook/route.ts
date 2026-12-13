@@ -24,17 +24,9 @@ export async function POST(request: Request) {
       for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
         for (const event of Array.isArray(change.value?.statuses) ? change.value.statuses : []) {
           if (!["sent","delivered","read","failed"].includes(event.status) || typeof event.id !== "string" || !event.id.startsWith("wamid.") || event.id.length > 250) continue;
-          await sql`WITH found AS (
-            SELECT order_id FROM notification_jobs WHERE provider_id=${event.id}
-          ), accepted AS (
-            INSERT INTO notification_events(provider_id,status,order_id) SELECT ${event.id},${event.status},order_id FROM found
-              ON CONFLICT DO NOTHING RETURNING order_id
-          ), recorded AS (
-            INSERT INTO notification_logs(order_id,status,provider_id) SELECT order_id,${event.status},${event.id} FROM accepted
-          ) UPDATE notification_jobs j SET status=${event.status},updated_at=now(),
-            last_error=CASE WHEN ${event.status}='failed' THEN 'Meta reported delivery failure' END
-            FROM accepted a WHERE j.order_id=a.order_id AND j.provider_id=${event.id}
-            AND (j.status='sent' OR (j.status='delivered' AND ${event.status}='read'))`;
+          await sql`INSERT INTO notification_events(provider_id,status,order_id)
+            SELECT ${event.id},${event.status},order_id FROM notification_jobs WHERE provider_id=${event.id}
+            ON CONFLICT(provider_id,status) DO NOTHING`;
         }
       }
     }

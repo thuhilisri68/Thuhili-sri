@@ -1,6 +1,6 @@
 # Thuhili Sri Venkateshwara Silks
 
-A Next.js App Router storefront and administration portal, packaged for Cloudflare Workers with OpenNext. The catalogue covers traditional and modern sarees and men's vesti. Neon PostgreSQL holds published content, stock and orders. Cloudflare R2 holds approved media.
+A Next.js App Router storefront and administration portal, packaged for Cloudflare Workers with OpenNext. The catalogue covers traditional and modern sarees and men's vesti. Cloudflare D1 holds published content, stock and orders. Cloudflare R2 holds approved media.
 
 ## Run locally
 
@@ -20,13 +20,13 @@ npm run test:browser
 npm run build
 ```
 
-The browser tests use system Chrome where available. Alternatively, run `npx playwright install chromium` before running the browser suite. The SQL tests execute the migrations on an isolated, in-memory PostgreSQL engine. See the [media requirements](docs/media.md) for dimensions, formats and replacements.
+The browser tests use system Chrome where available. Alternatively, run `npx playwright install chromium` before running the browser suite. The database tests run the SQLite migration and commerce queries in an isolated local D1 instance. See the [media requirements](docs/media.md) for dimensions, formats and replacements.
 
 ## Prepare the store
 
-1. Copy `.env.example` to `.env.local`. Set `DATABASE_URL` to a dedicated Neon branch and set `AUTH_SECRET` to a long random secret. Keep the same secret on the Worker and in the provisioning terminal.
-2. Run `npm run migrate`. Production starts with the six named categories and no products, orders, policies or invented business details. Git tracks each numbered migration and the migration command records its checksum.
-3. Set `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `ADMIN_ROLE` in the provisioning terminal. Run `npm run admin:create` and enroll the printed secret in an authenticator. Use `npm run admin:create -- --reset` with the target email and a replacement password for operator-assisted recovery. This rotates the authenticator seed and revokes existing sessions. Remove provisioning credentials from the local environment after enrolment.
+1. Run `npm run migrate` to apply `db/d1` to the default local D1 instance. Add `-- --env preview` when using the preview Worker. A fresh database starts with six categories. Products, orders and published site content are entered separately.
+2. Set a random `AUTH_SECRET` of at least 32 characters in the provisioning terminal and the Worker. For local Workers, put the secret in `.dev.vars` or `.dev.vars.preview`. Build with `npm run cf:build` and run `npm run preview` for the default local Worker.
+3. Set `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `ADMIN_ROLE` in the provisioning terminal. Use a password of at least 16 characters. Run `npm run admin:create` and enroll the printed secret in an authenticator. Add `-- --preview` to provision the local preview database. The `--reset` flag rotates the password and authenticator seed for the target email and revokes existing sessions. Remove provisioning credentials from the terminal after enrolment.
 4. Sign in at `/admin/login`. Upload the approved images and videos. Put their URLs and alt text into the website or product record. Save and preview website drafts, then publish.
 5. Enter actual products, prices, variants and starting inventory. Use the Inventory section for later adjustments. In Shipping Settings, configure official charges, PIN prefixes, free shipping thresholds and applicable tax in basis points. All amounts in admin data are integer paise. More specific PIN prefixes take precedence.
 6. Publish approved policy wording, contact and location details, hours, store photographs, social links and brand assets. Verify the product descriptions and media against the real stock.
@@ -35,20 +35,23 @@ The public wishlist and bag persist in the browser. The account page links to sa
 
 ## Cloudflare Workers
 
-Use a Cloudflare account with access to Workers, R2, Queues, Turnstile and the site domain. Provision the resources named in `wrangler.jsonc` or update these names to match your account. Use separate R2 buckets, queues, Neon branches, credentials and hosts for preview and production. Running a local Workers preview requires an OpenNext build. On Windows, run the Worker adapter in WSL or Linux CI if the native build is unsupported by your installed version.
+`wrangler.jsonc` targets the Thuhili Cloudflare account’s production and preview D1 databases and declares separate R2 buckets and notification queues for each environment. For a different account, create equivalent resources and update the database IDs and resource names. Enable R2 in the target account’s dashboard before creating the buckets or deploying the Worker. On Windows, use WSL or Linux CI if your OpenNext version cannot build natively.
 
 ```sh
+npm run migrate:remote -- --env preview
+npm run migrate:remote
 npm run cf:build
-npm run preview -- --env preview
 npm run deploy -- --env preview
 npm run deploy
 ```
 
-Keep Worker secrets in Cloudflare. For example, run `npx wrangler secret put DATABASE_URL` and repeat for `AUTH_SECRET`, Razorpay secrets, the WhatsApp access token and Turnstile secret. Pass `--env preview` for preview. Set the non-secret settings from `.env.example` per environment. OpenNext's custom Worker in `worker.ts` handles the scheduled maintenance and notification queue alongside the Next.js route handlers. Local Worker variables go in `.dev.vars`, which is ignored by Git. Use `APP_URL` for the environment's canonical HTTPS origin. Add the domain with Workers & Pages custom domains, or configure the `routes` in Wrangler after the actual hostname is known. Browser interaction routes require the request origin to match `APP_URL`.
+Keep Worker secrets in Cloudflare. Start with `npx wrangler secret put AUTH_SECRET`, then configure Razorpay secrets, the WhatsApp access token and Turnstile secret. Provision admins in remote D1 with `npm run admin:create -- --remote` or `npm run admin:create -- --remote --preview` using the corresponding `AUTH_SECRET`. Pass `--env preview` for preview. Set the non-secret settings from `.env.example` per environment. OpenNext's custom Worker in `worker.ts` handles the scheduled maintenance and notification queue alongside the Next.js route handlers. Local Worker variables go in `.dev.vars`, which is ignored by Git. Use `APP_URL` for the environment's canonical HTTPS origin. Add the domain with Workers & Pages custom domains, or configure the `routes` in Wrangler after the actual hostname is known. Browser interaction routes require the request origin to match `APP_URL`.
 
 The Worker publishes approved media through immutable R2-backed URLs with byte-range support. Uploading a replacement gives it a new key. Prepare optimized WebP, AVIF, H.264 or WebM outside the Worker. The application reads public approved media through its R2 binding.
 
-Reference: [OpenNext Cloudflare deployment](https://opennext.js.org/cloudflare/get-started), [Cloudflare custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/), [Neon serverless driver](https://neon.com/docs/serverless/serverless-driver).
+Reference: [OpenNext Cloudflare deployment](https://opennext.js.org/cloudflare/get-started), [Cloudflare custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/), [Cloudflare D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/).
+
+The archived PostgreSQL schema in `db/migrations` can serve as a reference for an existing installation. D1 migrations create a schema. If a PostgreSQL installation contains live records, export and import its data separately and reconcile stock, orders and payment status before switching traffic.
 
 ## Payment and notifications
 
